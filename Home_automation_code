@@ -1,0 +1,169 @@
+#define BLYNK_TEMPLATE_ID   "TMPL3kSb6HAZJ"
+#define BLYNK_TEMPLATE_NAME "Smart Home automation"
+#define BLYNK_AUTH_TOKEN    "XpAdEZV-ZVIYRunNaKlolTQMuIlLEUJl"
+
+char ssid[] = "Hii";
+char pass[] = "12345678";
+
+#include <ESP8266WiFi.h>
+#include <BlynkSimpleEsp8266.h>
+#include <DHT.h>
+
+#define DHTPIN       2    // D4
+#define IR_PIN       14   // D5
+#define RELAY_FAN    5    // D1
+#define RELAY_BULB   16   // D0
+#define RELAY_EXTRA  12   // D6
+#define RED_LED      13   // D7
+#define BUZZER       15   // D8
+
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+float setTemp = 30.0;
+bool manualBulb = false;
+bool objectDetected = false;
+
+unsigned long lastObjectTime = 0;
+const long IR_TIMEOUT = 30000;
+
+BlynkTimer timer;
+
+const bool RELAY_ACTIVE_LOW = true;
+const bool LED_ACTIVE_LOW   = true;
+
+unsigned long lastBuzzerMillis = 0;
+const unsigned long BUZZER_MIN_INTERVAL = 2000;
+
+void relayWrite(uint8_t pin, bool on) {
+  digitalWrite(pin, RELAY_ACTIVE_LOW ? (on ? LOW : HIGH) :
+                                       (on ? HIGH : LOW));
+}
+
+void ledWrite(uint8_t pin, bool on) {
+  digitalWrite(pin, LED_ACTIVE_LOW ? (on ? LOW : HIGH) :
+                                     (on ? HIGH : LOW));
+}
+
+void beepBuzzer(unsigned int freq, unsigned long duration_ms) {
+  unsigned long now = millis();
+  if (now - lastBuzzerMillis < BUZZER_MIN_INTERVAL) return;
+  lastBuzzerMillis = now;
+  tone(BUZZER, freq, duration_ms);
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial.println("\n=== Smart Home System Starting ===");
+
+  pinMode(RELAY_FAN, OUTPUT);
+  pinMode(RELAY_BULB, OUTPUT);
+  pinMode(RELAY_EXTRA, OUTPUT);
+  pinMode(RED_LED, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+  pinMode(IR_PIN, INPUT);
+
+  relayWrite(RELAY_FAN, false);
+  relayWrite(RELAY_BULB, false);
+  relayWrite(RELAY_EXTRA, false);
+  ledWrite(RED_LED, false);
+  digitalWrite(BUZZER, LOW);
+
+  dht.begin();
+
+  WiFi.begin(ssid, pass);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(300);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi Connected!");
+
+  Blynk.config(BLYNK_AUTH_TOKEN);
+  Blynk.connect();
+  Serial.println("Blynk Connected!");
+
+  timer.setInterval(2000L, sendSensorData);
+  timer.setInterval(200L,  checkIRSensor);
+}
+
+void checkIRSensor() {
+  bool currentState = !digitalRead(IR_PIN);
+
+  if (currentState && !manualBulb) {
+    objectDetected = true;
+    lastObjectTime = millis();
+
+    relayWrite(RELAY_BULB, true);
+    Blynk.virtualWrite(V4, 1);
+    Serial.println("OBJECT DETECTED → Bulb ON");
+
+    beepBuzzer(1000, 150);
+  }
+
+  if (objectDetected && !manualBulb &&
+     (millis() - lastObjectTime > IR_TIMEOUT)) {
+
+    objectDetected = false;
+    relayWrite(RELAY_BULB, false);
+    Blynk.virtualWrite(V4, 0);
+
+    Serial.println("No Object 30s → Bulb OFF");
+  }
+}
+
+void sendSensorData() {
+  float t = dht.readTemperature();
+
+  if (isnan(t)) {
+    Serial.println("DHT11 Error!");
+    return;
+  }
+
+  Blynk.virtualWrite(V3, t);
+
+  if (t > setTemp) {
+    relayWrite(RELAY_FAN, true);
+    ledWrite(RED_LED, true);
+    beepBuzzer(2000, 400);
+
+    Serial.println("Fan ON + Buzzer ON (High Temp)");
+  } 
+  else {
+    relayWrite(RELAY_FAN, false);
+    ledWrite(RED_LED, false);
+    digitalWrite(BUZZER, LOW);
+
+    Serial.println("Fan OFF + Buzzer OFF (Temp Normal)");
+  }
+
+  relayWrite(RELAY_BULB, false);
+  Blynk.virtualWrite(V4, 0);
+}
+
+BLYNK_WRITE(V0) {
+  manualBulb = param.asInt();
+  relayWrite(RELAY_BULB, manualBulb);
+
+  Serial.println(manualBulb ? "Manual Bulb ON" : "Manual Bulb OFF");
+}
+
+BLYNK_WRITE(V1) {
+  bool s = param.asInt();
+  relayWrite(RELAY_EXTRA, s);
+
+  Serial.println(s ? "Extra Relay ON" : "Extra Relay OFF");
+}
+
+BLYNK_WRITE(V5) {
+  setTemp = param.asFloat();
+  Serial.printf("New Temp Limit: %.1f°C\n", setTemp);
+}
+
+BLYNK_CONNECTED() {
+  Serial.println("Blynk Connected!");
+}
+
+void loop() {
+  Blynk.run();
+  timer.run();
+}
